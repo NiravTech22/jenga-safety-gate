@@ -66,3 +66,11 @@ def test_plan_outside_calibrated_limits_is_refused(kin):
     tight = {n: (2040, 2056) for n in at.JOINT_NAMES}                    # nothing fits
     with pytest.raises(A.PlanError, match="outside the calibrated limits"):
         A.plan([371.6, 0, 133.6], TOWER, REST, at.JointMap(), kin=kin, tick_limits=tight)
+
+
+def test_claw_open_target_respects_the_execution_margin(kin):
+    # LeRobot default: open = range_max; teleop limits keep 40 ticks inside it (Codex P1 on #24)
+    jm = at.JointMap({"gripper": {"closed_tick": 2042, "open_tick": 3549}})
+    lim = {n: (0, 4095) for n in at.JOINT_NAMES}; lim["gripper"] = (2082, 3509)
+    plan = A.plan([371.6, 0, 133.6], TOWER, REST, jm, kin=kin, tick_limits=lim)
+    assert all(w["ticks"]["gripper"] == 3509 for w in plan["waypoints"])

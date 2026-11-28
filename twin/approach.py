@@ -174,10 +174,16 @@ def plan(grasp_mm, tower_xy_mm, start_q, jm, standoff_mm=40.0, retreat_mm=40.0, 
         raise PlanError(f"the move from the present pose to the retreat point passes {hit[2]} "
                         f"(claw at {np.round(hit[1] * 1000).tolist()} mm, {hit[0]:.0%} of the way); "
                         f"raise the claw / move the arm back and replan")
+    # Claw: as open as the execution limits allow. LeRobot puts "fully open" at the calibration's
+    # range_max, while teleop keeps a margin inside it; the claw opening is not part of the checked
+    # geometry (88 mm open vs a 25 mm block), so it is the one target that may be pulled inside.
     open_tick = jm.ticks("gripper", 0.0)
+    if tick_limits and "gripper" in tick_limits:
+        open_tick = float(np.clip(open_tick, *tick_limits["gripper"]))
+    claw_q = jm.q("gripper", open_tick)
 
     def wp(name, q, pe, ae):
-        q = {**dict(zip(HINGES, map(float, q))), "gripper": 0.0}
+        q = {**dict(zip(HINGES, map(float, q))), "gripper": claw_q}
         return dict(name=name, q_rad=q, ticks={n: round(jm.ticks(n, v), 1) for n, v in q.items()},
                     pos_err_mm=round(pe, 2), point_err_deg=round(ae, 1))
 

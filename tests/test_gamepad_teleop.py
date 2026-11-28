@@ -253,3 +253,20 @@ def test_new_plan_file_is_picked_up(tmp_path):
     path = _plan(tmp_path, start=2000); os.utime(path, (1, 1e9))   # replanned from where the arm is
     t.step(pad(), .1); t.step(pad(buttons=[Y]), .5)
     assert t.plan_valid and t.goal["shoulder_pan"] == 2050
+
+
+def test_failed_write_at_a_waypoint_is_retried_not_skipped(tmp_path):
+    bus, t = make_plan_teleop(tmp_path)
+    t.step(pad(buttons=[ARM]), .1)
+    real = bus.sync_write
+    def boom(*a, **k):
+        raise RuntimeError("no status packet")
+    bus.sync_write = boom
+    try:
+        t.step(pad(buttons=[Y]), 10)                               # would reach the only waypoint
+    except RuntimeError:
+        pass
+    assert t.wp == 0 and t.goal["shoulder_pan"] == 2000            # nothing committed
+    bus.sync_write = real
+    t.step(pad(buttons=[Y]), 10)
+    assert t.wp == 1 and t.goal["shoulder_pan"] == 2300

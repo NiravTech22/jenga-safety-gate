@@ -200,17 +200,16 @@ class Teleop:
         target = {n: float(v) for n, v in self.plan["waypoints"][self.wp]["ticks"].items()}   # limit-checked at load
         delta = {n: target[n] - self.goal[n] for n in JOINT_NAMES}
         far, step = max(abs(v) for v in delta.values()), self.plan_speed * dt
-        if far <= step:
-            self.goal = target
+        reached = far <= step
+        goal = target if reached else {n: self.goal[n] + delta[n] * step / far for n in JOINT_NAMES}
+        if not self.dry:      # a failed write raises here: nothing below is committed, next tick retries
+            self.bus.sync_write("Goal_Position", {n: int(round(v)) for n, v in goal.items()}, normalize=False)
+        self.goal, self.plan_goal = goal, dict(goal)
+        self.writes += 1
+        if reached:
             self.wp += 1
             if self.wp == len(self.plan["waypoints"]):
                 print("\nAT PRE-GRASP: plan finished. Release Y; sticks drive again.")
-        else:
-            self.goal = {n: self.goal[n] + delta[n] * step / far for n in JOINT_NAMES}
-        self.plan_goal = dict(self.goal)
-        if not self.dry:
-            self.bus.sync_write("Goal_Position", {n: int(round(v)) for n, v in self.goal.items()}, normalize=False)
-        self.writes += 1
 
     def clamp(self, n, v):
         lo, hi = self.limits[n]
