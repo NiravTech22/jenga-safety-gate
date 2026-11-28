@@ -22,11 +22,18 @@ Controls (Xbox layout; run --show-inputs once to check your pad's numbering)
   D-pad up / down    wrist_flex
   RB / LB            claw open / close
   START arm   B freeze   BACK limp   Ctrl-C quit (freezes first)
+  Y (hold)           follow the --plan from twin/approach.py; release = stop and hold
+
+Scripted approach (--plan logs/approach_plan.json): hold Y and the arm follows the planned
+waypoints at --plan-speed; let go and it stops where it is. Sticks are ignored while Y is held.
+The plan only starts if the arm is still where it was when the plan was made (else: replan).
+The file is re-read whenever it changes, so keep this running and re-run twin/approach.py.
 
 Usage
   python scripts/tools/gamepad_teleop.py --show-inputs
   python scripts/tools/gamepad_teleop.py --port /dev/ttyACM0 --calibration-version jenga_follower --dry-run
   python scripts/tools/gamepad_teleop.py --port /dev/ttyACM0 --calibration-version jenga_follower
+  python scripts/tools/gamepad_teleop.py --port /dev/ttyACM0 --plan logs/approach_plan.json
 """
 from __future__ import annotations
 
@@ -53,7 +60,8 @@ DEFAULT_MAP = {
     "wrist_flex": ("hat", 1, +1.0),
     "gripper": ("buttons", (5, 4), +1.0),          # RB open, LB close
 }
-BUTTONS = dict(start=7, freeze=1, limp=6)
+BUTTONS = dict(start=7, freeze=1, limp=6, approach=3)
+PLAN_START_TOL = 80          # ticks: the arm must still be where the plan started (about 7 deg)
 SHORT = dict(shoulder_pan="pan", shoulder_lift="lift", elbow_flex="elbow",
              wrist_flex="wflex", wrist_roll="wroll", gripper="claw")
 
@@ -121,6 +129,47 @@ class Teleop:
         self.armed, self.seq, self.writes = False, 0, 0
         self.prev = {k: False for k in BUTTONS}       # for press edges
         self.limp_done = False
+        self.plan, self.wp, self.plan_speed, self.plan_ok = None, 0, 120.0, None
+        self.plan_path, self.plan_mtime = None, None
+
+    def load_plan(self, path, speed):
+        """Watch a plan file: it is (re)read whenever Y is first pressed after it changed, so
+        twin/approach.py can be re-run while this teleop keeps running."""
+        self.plan_path, self.plan_speed = Path(path), speed
+        self.reload_plan()
+
+    def reload_plan(self):
+        if not self.plan_path or not self.plan_path.exists():
+            return
+        mtime = self.plan_path.stat().st_mtime
+        if mtime != self.plan_mtime:
+            self.plan = json.loads(self.plan_path.read_text())
+            self.plan_mtime, self.wp, self.plan_ok = mtime, 0, None
+            print(f"\nplan loaded: {len(self.plan['waypoints'])} waypoints to the pre-grasp of grasp point "
+                  f"{self.plan['grasp_mm']} mm. Hold Y (armed) to follow it.")
+
+    def plan_start_error(self):
+        """Largest hinge distance (ticks) between the arm now and where the plan was made."""
+        pos = _sync_read(self.bus, "Present_Position")
+        return max(abs(float(pos[n]) - t) for n, t in self.plan["start_ticks"].items())
+
+    def follow(self, dt):
+        """Move the goal toward the current waypoint at plan_speed (all joints arrive together)."""
+        if self.wp >= len(self.plan["waypoints"]):
+            return
+        target = {n: self.clamp(n, float(v)) for n, v in self.plan["waypoints"][self.wp]["ticks"].items()}
+        delta = {n: target[n] - self.goal[n] for n in JOINT_NAMES}
+        far, step = max(abs(v) for v in delta.values()), self.plan_speed * dt
+        if far <= step:
+            self.goal = target
+            self.wp += 1
+            if self.wp == len(self.plan["waypoints"]):
+                print("\nAT PRE-GRASP: plan finished. Release Y; sticks drive again.")
+        else:
+            self.goal = {n: self.goal[n] + delta[n] * step / far for n in JOINT_NAMES}
+        if not self.dry:
+            self.bus.sync_write("Goal_Position", {n: int(round(v)) for n, v in self.goal.items()}, normalize=False)
+        self.writes += 1
 
     def clamp(self, n, v):
         lo, hi = self.limits[n]
@@ -173,6 +222,17 @@ class Teleop:
                 self.armed = False
         elif edge["start"] and not self.armed:
             self.arm()
+        if self.plan_path and edge["approach"]:
+            self.reload_plan()
+        if self.plan and now["approach"]:
+            if edge["approach"] and self.plan_ok is None:          # first press: is the plan still valid?
+                err = self.plan_start_error()
+                self.plan_ok = err <= PLAN_START_TOL
+                print(f"\nPLAN {'START' if self.plan_ok else 'REFUSED'}: arm is {err:.0f} ticks from the plan's "
+                      f"start{'' if self.plan_ok else '; it moved since planning. Run twin/approach.py again, then Y'}")
+            if self.armed and self.plan_ok:
+                self.follow(dt)
+            return {n: 0.0 for n in JOINT_NAMES}
         cmd = command(state, self.mapping, self.deadzone)
         if self.armed and any(cmd.values()):
             for n, v in cmd.items():
@@ -223,6 +283,8 @@ def main(argv=None, pad=None, bus=None):
     ap.add_argument("--speed", type=float, default=250.0, help="max joint speed, ticks/s (4096 per turn)")
     ap.add_argument("--margin", type=int, default=40, help="ticks kept away from each calibrated end")
     ap.add_argument("--seconds", type=float, default=float("inf"))
+    ap.add_argument("--plan", help="approach plan from twin/approach.py; hold Y to follow it")
+    ap.add_argument("--plan-speed", type=float, default=120.0, help="ticks/s while following the plan")
     a = ap.parse_args(argv)
     if a.show_inputs:
         show_inputs(); return 0
@@ -234,6 +296,8 @@ def main(argv=None, pad=None, bus=None):
     bus = bus or (MockBus() if a.mock else open_bus(a.port))
     pad = pad or Pad()
     t = Teleop(bus, limits, a.speed, a.dry_run, a.out, a.calibration_version)
+    if a.plan:
+        t.load_plan(a.plan, a.plan_speed)
     print(("DRY RUN: nothing will move. " if a.dry_run else "") + "Disarmed. START = arm, B = freeze, BACK = limp.")
     t_end, last = time.monotonic() + a.seconds, time.monotonic()
     try:

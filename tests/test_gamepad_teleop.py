@@ -155,3 +155,61 @@ def test_limp_still_acts_after_b_and_back_pressed_together(tmp_path):
     t.step(pad(buttons=[B, L]), .1)                          # both together: freeze wins
     t.step(pad(buttons=[L]), .1)                             # release B, keep BACK
     assert bus.torque is False
+
+
+def _plan(tmp_path, start=2000, target=2300):
+    import json
+    p = tmp_path / "plan.json"
+    p.write_text(json.dumps(dict(
+        grasp_mm=[371.6, 0, 133.6], start_ticks={n: start for n in JOINT_NAMES if n != "gripper"},
+        waypoints=[dict(name="pre_grasp", ticks={n: target for n in JOINT_NAMES})])))
+    return p
+
+
+Y = gt.BUTTONS["approach"]
+
+
+def test_plan_moves_only_while_y_is_held(tmp_path):
+    bus, t = make(tmp_path)
+    t.load_plan(_plan(tmp_path), speed=100)
+    t.step(pad(buttons=[gt.BUTTONS["start"]]), .1)
+    t.step(pad(buttons=[Y]), .5)                                   # 0.5 s at 100 ticks/s
+    assert t.goal["shoulder_pan"] == 2050 and t.plan_ok
+    t.step(pad(axes=(1, 0, 0, 0, 0, 0)), .5)                      # Y released, stick pushed: stick drives
+    after_release = t.goal["elbow_flex"]
+    t.step(pad(), .5)
+    assert t.goal["elbow_flex"] == after_release                  # nothing held: no motion
+    for _ in range(10):
+        t.step(pad(buttons=[Y]), .5)
+    assert all(t.goal[n] == 2300 for n in JOINT_NAMES if n != "shoulder_pan") and t.wp == 1
+
+
+def test_plan_ignores_sticks_and_needs_arming(tmp_path):
+    bus, t = make(tmp_path)
+    t.load_plan(_plan(tmp_path), speed=100)
+    t.step(pad(buttons=[Y]), .5)                                   # disarmed: no motion
+    assert bus.writes == []
+    t.step(pad(buttons=[gt.BUTTONS["start"]]), .1)
+    t.step(pad(axes=(-1, 0, 0, 0, 0, 0), buttons=[Y]), .5)        # stick says the other way
+    assert t.goal["shoulder_pan"] > 2000
+
+
+def test_plan_refused_if_arm_moved_since_planning(tmp_path):
+    bus, t = make(tmp_path)
+    t.load_plan(_plan(tmp_path, start=1700), speed=100)            # plan made 300 ticks away
+    t.step(pad(buttons=[gt.BUTTONS["start"]]), .1)
+    t.step(pad(buttons=[Y]), .5)
+    assert t.plan_ok is False and t.goal["shoulder_pan"] == 2000
+
+
+def test_new_plan_file_is_picked_up(tmp_path):
+    import os
+    bus, t = make(tmp_path)
+    path = _plan(tmp_path, start=1700)
+    t.load_plan(path, speed=100)
+    t.step(pad(buttons=[gt.BUTTONS["start"]]), .1)
+    t.step(pad(buttons=[Y]), .1)
+    assert t.plan_ok is False
+    _plan(tmp_path, start=2000); os.utime(path, (1, 1e9))         # replanned from where the arm is
+    t.step(pad(), .1); t.step(pad(buttons=[Y]), .5)
+    assert t.plan_ok and t.goal["shoulder_pan"] == 2050
