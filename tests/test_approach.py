@@ -60,3 +60,9 @@ def test_ticks_follow_the_joint_map(kin):
     w = plan["waypoints"][-1]
     assert w["ticks"]["elbow_flex"] == pytest.approx(jm.ticks("elbow_flex", w["q_rad"]["elbow_flex"]), abs=0.1)
     assert w["ticks"]["gripper"] == pytest.approx(jm.ticks("gripper", 0.0), abs=0.1)   # claw open
+
+
+def test_plan_outside_calibrated_limits_is_refused(kin):
+    tight = {n: (2040, 2056) for n in at.JOINT_NAMES}                    # nothing fits
+    with pytest.raises(A.PlanError, match="outside the calibrated limits"):
+        A.plan([371.6, 0, 133.6], TOWER, REST, at.JointMap(), kin=kin, tick_limits=tight)

@@ -26,8 +26,11 @@ Controls (Xbox layout; run --show-inputs once to check your pad's numbering)
 
 Scripted approach (--plan logs/approach_plan.json): hold Y and the arm follows the planned
 waypoints at --plan-speed; let go and it stops where it is. Sticks are ignored while Y is held.
-The plan only starts if the arm is still where it was when the plan was made (else: replan).
-The file is re-read whenever it changes, so keep this running and re-run twin/approach.py.
+Every Y press re-checks the arm: it must be armed and still where the plan was made (first
+press) or where the plan last left it (resume). Moving the arm with the sticks or going limp
+after a plan has started cancels it, and a plan whose ticks fall outside the calibrated limits
+is refused (never clipped): re-run twin/approach.py. The file is re-read whenever it changes,
+so keep this running and re-plan from another terminal.
 
 Usage
   python scripts/tools/gamepad_teleop.py --show-inputs
@@ -61,7 +64,8 @@ DEFAULT_MAP = {
     "gripper": ("buttons", (5, 4), +1.0),          # RB open, LB close
 }
 BUTTONS = dict(start=7, freeze=1, limp=6, approach=3)
-PLAN_START_TOL = 80          # ticks: the arm must still be where the plan started (about 7 deg)
+PLAN_START_TOL = 40          # ticks (~3.5 deg): the arm must still be where the plan was made
+PLAN_RESUME_TOL = 30         # ticks: ...or where the plan last left it, to resume after a pause
 SHORT = dict(shoulder_pan="pan", shoulder_lift="lift", elbow_flex="elbow",
              wrist_flex="wflex", wrist_roll="wroll", gripper="claw")
 
@@ -129,8 +133,11 @@ class Teleop:
         self.armed, self.seq, self.writes = False, 0, 0
         self.prev = {k: False for k in BUTTONS}       # for press edges
         self.limp_done = False
-        self.plan, self.wp, self.plan_speed, self.plan_ok = None, 0, 120.0, None
+        self.plan, self.wp, self.plan_speed = None, 0, 120.0
         self.plan_path, self.plan_mtime = None, None
+        self.plan_valid = False      # loaded, inside limits, not cancelled
+        self.plan_go = False         # this Y hold passed the pose check
+        self.plan_goal = None        # where following last left the goal (None = not started)
 
     def load_plan(self, path, speed):
         """Watch a plan file: it is (re)read whenever Y is first pressed after it changed, so
@@ -142,22 +149,55 @@ class Teleop:
         if not self.plan_path or not self.plan_path.exists():
             return
         mtime = self.plan_path.stat().st_mtime
-        if mtime != self.plan_mtime:
-            self.plan = json.loads(self.plan_path.read_text())
-            self.plan_mtime, self.wp, self.plan_ok = mtime, 0, None
+        if mtime == self.plan_mtime:
+            return
+        self.plan = json.loads(self.plan_path.read_text())
+        self.plan_mtime, self.wp, self.plan_goal, self.plan_go = mtime, 0, None, False
+        bad = self.plan_limit_violation()
+        self.plan_valid = bad is None
+        if bad:
+            print(f"\nPLAN REFUSED: {bad}. Re-plan (twin/approach.py) or re-check the calibration.")
+        else:
             print(f"\nplan loaded: {len(self.plan['waypoints'])} waypoints to the pre-grasp of grasp point "
                   f"{self.plan['grasp_mm']} mm. Hold Y (armed) to follow it.")
 
-    def plan_start_error(self):
-        """Largest hinge distance (ticks) between the arm now and where the plan was made."""
+    def plan_limit_violation(self):
+        """A plan is executed exactly or not at all: clipping a joint would change the checked path."""
+        for w in self.plan["waypoints"]:
+            for n, v in w["ticks"].items():
+                lo, hi = self.limits[n]
+                if not lo <= v <= hi:
+                    return f"waypoint {w['name']} needs {n} at {v:.0f} ticks, outside the limits {lo:.0f}..{hi:.0f}"
+        return None
+
+    def cancel_plan(self, why):
+        if self.plan_valid and self.plan_goal is not None:
+            print(f"\nPLAN CANCELLED ({why}): re-run twin/approach.py from here")
+        if self.plan_goal is not None:
+            self.plan_valid = False
+        self.plan_go = False
+
+    def check_plan_pose(self):
+        """On each Y press: the arm must be where the plan was made (not started) or where it was
+        left (resuming). Returns True if following may go on."""
         pos = _sync_read(self.bus, "Present_Position")
-        return max(abs(float(pos[n]) - t) for n, t in self.plan["start_ticks"].items())
+        if self.plan_goal is None:
+            ref, tol, what = self.plan["start_ticks"], PLAN_START_TOL, "the plan's start"
+        else:
+            ref, tol, what = {n: self.plan_goal[n] for n in self.plan["start_ticks"]}, PLAN_RESUME_TOL, "where the plan paused"
+        err = max(abs(float(pos[n]) - float(t)) for n, t in ref.items())
+        if err > tol:
+            self.plan_valid = False
+            print(f"\nPLAN REFUSED: arm is {err:.0f} ticks from {what}. Re-run twin/approach.py, then Y")
+            return False
+        print(f"\nPLAN {'START' if self.plan_goal is None else 'RESUME'} (arm within {err:.0f} ticks)")
+        return True
 
     def follow(self, dt):
         """Move the goal toward the current waypoint at plan_speed (all joints arrive together)."""
         if self.wp >= len(self.plan["waypoints"]):
             return
-        target = {n: self.clamp(n, float(v)) for n, v in self.plan["waypoints"][self.wp]["ticks"].items()}
+        target = {n: float(v) for n, v in self.plan["waypoints"][self.wp]["ticks"].items()}   # limit-checked at load
         delta = {n: target[n] - self.goal[n] for n in JOINT_NAMES}
         far, step = max(abs(v) for v in delta.values()), self.plan_speed * dt
         if far <= step:
@@ -167,6 +207,7 @@ class Teleop:
                 print("\nAT PRE-GRASP: plan finished. Release Y; sticks drive again.")
         else:
             self.goal = {n: self.goal[n] + delta[n] * step / far for n in JOINT_NAMES}
+        self.plan_goal = dict(self.goal)
         if not self.dry:
             self.bus.sync_write("Goal_Position", {n: int(round(v)) for n, v in self.goal.items()}, normalize=False)
         self.writes += 1
@@ -216,6 +257,7 @@ class Teleop:
         if now["freeze"]:
             self.freeze(announce=edge["freeze"])
         elif now["limp"]:
+            self.cancel_plan("limp")
             if not self.limp_done:
                 self.limp(announce=edge["limp"])
             else:
@@ -224,17 +266,23 @@ class Teleop:
             self.arm()
         if self.plan_path and edge["approach"]:
             self.reload_plan()
+            if not self.armed:
+                print("\nPLAN: arm first (START), then hold Y")
+            elif not self.plan_valid:
+                print("\nPLAN: no valid plan; run twin/approach.py from the present pose")
+            elif self.wp >= len(self.plan["waypoints"]):
+                print("\nPLAN: already at the pre-grasp")
+            else:
+                self.plan_go = self.check_plan_pose()
+        if not now["approach"]:
+            self.plan_go = False
         if self.plan and now["approach"]:
-            if edge["approach"] and self.plan_ok is None:          # first press: is the plan still valid?
-                err = self.plan_start_error()
-                self.plan_ok = err <= PLAN_START_TOL
-                print(f"\nPLAN {'START' if self.plan_ok else 'REFUSED'}: arm is {err:.0f} ticks from the plan's "
-                      f"start{'' if self.plan_ok else '; it moved since planning. Run twin/approach.py again, then Y'}")
-            if self.armed and self.plan_ok:
+            if self.armed and self.plan_valid and self.plan_go:
                 self.follow(dt)
             return {n: 0.0 for n in JOINT_NAMES}
         cmd = command(state, self.mapping, self.deadzone)
         if self.armed and any(cmd.values()):
+            self.cancel_plan("arm moved by hand")
             for n, v in cmd.items():
                 self.goal[n] = self.clamp(n, self.goal[n] + v * self.speed * dt)
             if not self.dry:

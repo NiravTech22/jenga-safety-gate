@@ -157,6 +157,22 @@ def test_limp_still_acts_after_b_and_back_pressed_together(tmp_path):
     assert bus.torque is False
 
 
+
+class FollowBus(FakeBus):
+    """The arm reaches every goal it is sent (enough for plan pose checks)."""
+
+    def sync_write(self, reg, values, normalize=True):
+        super().sync_write(reg, values, normalize)
+        self.pos = {n: float(v) for n, v in values.items()}
+
+
+def make_plan_teleop(tmp_path, start=2000, target=2300):
+    bus = FollowBus()
+    t = gt.Teleop(bus, LIMITS, speed=250, dry_run=False, out=str(tmp_path / "t.json"), cal_version="c")
+    t.load_plan(_plan(tmp_path, start, target), speed=100)
+    return bus, t
+
+
 def _plan(tmp_path, start=2000, target=2300):
     import json
     p = tmp_path / "plan.json"
@@ -167,49 +183,73 @@ def _plan(tmp_path, start=2000, target=2300):
 
 
 Y = gt.BUTTONS["approach"]
+ARM = gt.BUTTONS["start"]
 
 
-def test_plan_moves_only_while_y_is_held(tmp_path):
-    bus, t = make(tmp_path)
-    t.load_plan(_plan(tmp_path), speed=100)
-    t.step(pad(buttons=[gt.BUTTONS["start"]]), .1)
+def test_plan_moves_only_while_y_is_held_and_resumes(tmp_path):
+    bus, t = make_plan_teleop(tmp_path)
+    t.step(pad(buttons=[ARM]), .1)
     t.step(pad(buttons=[Y]), .5)                                   # 0.5 s at 100 ticks/s
-    assert t.goal["shoulder_pan"] == 2050 and t.plan_ok
-    t.step(pad(axes=(1, 0, 0, 0, 0, 0)), .5)                      # Y released, stick pushed: stick drives
-    after_release = t.goal["elbow_flex"]
-    t.step(pad(), .5)
-    assert t.goal["elbow_flex"] == after_release                  # nothing held: no motion
-    for _ in range(10):
+    assert t.goal["shoulder_pan"] == 2050
+    t.step(pad(), .5)                                              # released: holds
+    assert t.goal["shoulder_pan"] == 2050
+    for _ in range(10):                                            # press again: resume from where it paused
         t.step(pad(buttons=[Y]), .5)
-    assert all(t.goal[n] == 2300 for n in JOINT_NAMES if n != "shoulder_pan") and t.wp == 1
+    assert all(t.goal[n] == 2300 for n in JOINT_NAMES) and t.wp == 1
 
 
-def test_plan_ignores_sticks_and_needs_arming(tmp_path):
-    bus, t = make(tmp_path)
-    t.load_plan(_plan(tmp_path), speed=100)
-    t.step(pad(buttons=[Y]), .5)                                   # disarmed: no motion
-    assert bus.writes == []
-    t.step(pad(buttons=[gt.BUTTONS["start"]]), .1)
-    t.step(pad(axes=(-1, 0, 0, 0, 0, 0), buttons=[Y]), .5)        # stick says the other way
-    assert t.goal["shoulder_pan"] > 2000
+def test_y_while_disarmed_approves_nothing(tmp_path):
+    bus, t = make_plan_teleop(tmp_path)
+    t.step(pad(buttons=[Y]), .5)                                   # disarmed press
+    t.step(pad(), .1)
+    t.step(pad(buttons=[ARM]), .1)
+    t.step(pad(axes=(1, 0, 0, 0, 0, 0)), 1.0)                     # move 250 ticks by hand
+    t.step(pad(), .1)
+    t.step(pad(buttons=[Y]), .5)                                   # Codex P1: must re-check, and refuse
+    assert not t.plan_valid and t.goal["shoulder_pan"] == 2250
+
+
+def test_hand_motion_after_start_cancels_the_plan(tmp_path):
+    bus, t = make_plan_teleop(tmp_path)
+    t.step(pad(buttons=[ARM]), .1)
+    t.step(pad(buttons=[Y]), .5)
+    t.step(pad(), .1)
+    t.step(pad(axes=(.3, 0, 0, 0, 0, 0)), .1)                     # small nudge by hand
+    assert not t.plan_valid
+    before = dict(t.goal)
+    t.step(pad(), .1); t.step(pad(buttons=[Y]), .5)
+    assert t.goal == before
+
+
+def test_limp_after_start_cancels_the_plan(tmp_path):
+    bus, t = make_plan_teleop(tmp_path)
+    t.step(pad(buttons=[ARM]), .1)
+    t.step(pad(buttons=[Y]), .5)
+    t.step(pad(buttons=[gt.BUTTONS["limp"]]), .1)
+    assert not t.plan_valid
 
 
 def test_plan_refused_if_arm_moved_since_planning(tmp_path):
-    bus, t = make(tmp_path)
-    t.load_plan(_plan(tmp_path, start=1700), speed=100)            # plan made 300 ticks away
-    t.step(pad(buttons=[gt.BUTTONS["start"]]), .1)
+    bus, t = make_plan_teleop(tmp_path, start=1900)                # plan made 100 ticks away
+    t.step(pad(buttons=[ARM]), .1)
     t.step(pad(buttons=[Y]), .5)
-    assert t.plan_ok is False and t.goal["shoulder_pan"] == 2000
+    assert not t.plan_valid and t.goal["shoulder_pan"] == 2000
+
+
+def test_plan_outside_limits_is_refused_not_clipped(tmp_path):
+    bus, t = make_plan_teleop(tmp_path, target=3500)               # LIMITS are 1000..3000
+    assert not t.plan_valid
+    t.step(pad(buttons=[ARM]), .1)
+    t.step(pad(buttons=[Y]), .5)
+    assert t.goal["shoulder_pan"] == 2000
 
 
 def test_new_plan_file_is_picked_up(tmp_path):
     import os
-    bus, t = make(tmp_path)
-    path = _plan(tmp_path, start=1700)
-    t.load_plan(path, speed=100)
-    t.step(pad(buttons=[gt.BUTTONS["start"]]), .1)
+    bus, t = make_plan_teleop(tmp_path, start=1700)
+    t.step(pad(buttons=[ARM]), .1)
     t.step(pad(buttons=[Y]), .1)
-    assert t.plan_ok is False
-    _plan(tmp_path, start=2000); os.utime(path, (1, 1e9))         # replanned from where the arm is
+    assert not t.plan_valid
+    path = _plan(tmp_path, start=2000); os.utime(path, (1, 1e9))   # replanned from where the arm is
     t.step(pad(), .1); t.step(pad(buttons=[Y]), .5)
-    assert t.plan_ok and t.goal["shoulder_pan"] == 2050
+    assert t.plan_valid and t.goal["shoulder_pan"] == 2050

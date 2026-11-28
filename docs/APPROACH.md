@@ -21,8 +21,11 @@ python twin/approach.py --layer0 pointing --pick 8M --removed 6M --view     # ch
 # Release Y = stop and hold. B = freeze, BACK = limp, as always.
 ```
 
-Re-run `approach.py` any time; teleop re-reads the plan on the next Y press. A plan made before
-the arm moved is refused (more than 80 ticks from its start pose): plan again.
+Re-run `approach.py` any time; teleop re-reads the plan on the next Y press. Every Y press re-checks
+the arm (it must be armed): within 40 ticks of where the plan was made, or within 30 ticks of where
+it paused when resuming. Moving the arm with the sticks or going limp after the plan started cancels
+it. A plan outside the calibrated joint limits is refused, never clipped (`approach.py` already checks
+this against the LeRobot calibration). In every refused case: plan again from the present pose.
 
 ## What it checks
 

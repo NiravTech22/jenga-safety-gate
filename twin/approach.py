@@ -137,8 +137,19 @@ def leg1_clear(kin, q_from, q_to, grasp, away, standoff_m, n=40):
     return None
 
 
-def plan(grasp_mm, tower_xy_mm, start_q, jm, standoff_mm=40.0, retreat_mm=40.0, step_mm=5.0, kin=None):
-    """Waypoints (joint angles + ticks) from start_q (5 hinge angles, rad) to the pre-grasp pose."""
+def calibrated_tick_limits(robot_id, margin=40):
+    """The limits gamepad_teleop.py enforces (LeRobot calibration range minus its default margin)."""
+    path = at.lerobot_cal_path(robot_id)
+    if not path:
+        return None
+    cal = json.loads(Path(path).read_text())
+    return {n: (cal[n]["range_min"] + margin, cal[n]["range_max"] - margin) for n in at.JOINT_NAMES if n in cal}
+
+
+def plan(grasp_mm, tower_xy_mm, start_q, jm, standoff_mm=40.0, retreat_mm=40.0, step_mm=5.0, kin=None,
+         tick_limits=None):
+    """Waypoints (joint angles + ticks) from start_q (5 hinge angles, rad) to the pre-grasp pose.
+    With tick_limits, every waypoint must lie inside them: teleop refuses (never clips) a plan that does not."""
     kin = kin or Kin()
     grasp = np.asarray(grasp_mm, float) / 1000
     away = approach_line(tower_xy_mm)
@@ -173,6 +184,12 @@ def plan(grasp_mm, tower_xy_mm, start_q, jm, standoff_mm=40.0, retreat_mm=40.0, 
     start = {**dict(zip(HINGES, map(float, start_q))), "gripper": None}
     wps = [wp("retreat", *q_far)] + [wp(f"line{i}", *s) for i, s in enumerate(line[1:], 1)]
     wps[-1]["name"] = "pre_grasp"
+    for w in wps if tick_limits else []:
+        for n, v in w["ticks"].items():
+            lo, hi = tick_limits.get(n, (-math.inf, math.inf))
+            if not lo <= v <= hi:
+                raise PlanError(f"{w['name']} needs {n} at {v:.0f} ticks, outside the calibrated limits "
+                                f"{lo:.0f}..{hi:.0f} (twin and calibration disagree, or the target is at the edge)")
     return dict(
         created=time.strftime("%Y-%m-%dT%H:%M:%S"), grasp_mm=[round(v, 1) for v in grasp_mm],
         tower_xy_mm=[round(v, 1) for v in tower_xy_mm], standoff_mm=standoff_mm, retreat_mm=retreat_mm,
@@ -246,7 +263,8 @@ def main(argv=None):
     try:
         start = start_pose(a.start, jm, a.telemetry)
         kin = Kin()
-        result = plan(grasp, tower[:2], start, jm, a.standoff, a.retreat, kin=kin)
+        result = plan(grasp, tower[:2], start, jm, a.standoff, a.retreat, kin=kin,
+                      tick_limits=calibrated_tick_limits(a.robot_id))
     except PlanError as exc:
         print(f"NO PLAN: {exc}")
         return 2
