@@ -1,7 +1,7 @@
 # jenga-safety-gate
 
 Structural anomaly detection as a safety gate for a learned manipulation policy,
-built on an SO-101 arm playing Jenga.
+built on a modified SO-101 arm playing Jenga.
 
 This repo is the ground-truth experiment for a broader thesis: **a learned world
 model's uncertainty, not its prediction, is what should be allowed to veto an
