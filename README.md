@@ -14,7 +14,7 @@ break, gate it, and honestly report whether gating helped.
 
 
 # hardware
-<img width="4284" height="5712" alt="IMG_9288" src="https://github.com/user-attachments/assets/3f043f8b-d97f-48c9-8f41-e0f10d06e623" />
+<img width="450" alt="IMG_9288" src="https://github.com/user-attachments/assets/3f043f8b-d97f-48c9-8f41-e0f10d06e623" />
 
 
 
