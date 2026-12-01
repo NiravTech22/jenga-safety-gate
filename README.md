@@ -18,7 +18,7 @@ break, gate it, and honestly report whether gating helped.
 
 
 
-#simulation: basic pick and place 
+# simulation: basic pick and place 
 <img width="960" height="720" alt="run" src="https://github.com/user-attachments/assets/a1774427-0043-465f-98b0-6129e5930350" />
 
 
