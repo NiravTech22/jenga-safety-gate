@@ -12,7 +12,21 @@ break, gate it, and honestly report whether gating helped.
 - [`docs/PLAN.md`](docs/PLAN.md): the sequential build plan (the spec; not edited)
 - [`docs/PROGRESS.md`](docs/PROGRESS.md): live status of every step
 
+
+# hardware
+<img width="4284" height="5712" alt="IMG_9288" src="https://github.com/user-attachments/assets/3f043f8b-d97f-48c9-8f41-e0f10d06e623" />
+
+
+
+#simulation: basic pick and place 
 <img width="960" height="720" alt="run" src="https://github.com/user-attachments/assets/a1774427-0043-465f-98b0-6129e5930350" />
+
+
+
+
+
+
+
 
 ## Architecture
 
