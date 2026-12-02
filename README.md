@@ -1,5 +1,8 @@
 # jenga-safety-gate
 
+![SO-101 pulling a Jenga block (teleop demo, 2x speed)](docs/media/jenga.gif)
+
+
 Structural anomaly detection as a safety gate for a learned manipulation policy,
 built on a modified SO-101 arm playing Jenga.
 
